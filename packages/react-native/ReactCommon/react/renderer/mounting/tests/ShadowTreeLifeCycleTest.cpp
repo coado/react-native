@@ -444,7 +444,7 @@ TEST_F(
 //   }
 // }
 
-// Tests greedy algorithm behavior for a simple child reorder:
+// A single child moves to the end of the list:
 // [A,B,C,D,E] → [B,C,D,E,A].
 TEST_F(ShadowTreeLifecycleTest, moveFirstChildToLast) {
   auto builder = simpleComponentBuilder();
@@ -494,12 +494,69 @@ TEST_F(ShadowTreeLifecycleTest, moveFirstChildToLast) {
         m.type == ShadowViewMutation::Insert;
   };
 
-  // Greedy: 4 REMOVE + 4 INSERT = 8 move ops.
-  EXPECT_EQ(std::count_if(mutations.begin(), mutations.end(), isMoveOp), 8);
+  // Move A once instead of moving each of B, C, D and E.
+  EXPECT_EQ(std::count_if(mutations.begin(), mutations.end(), isMoveOp), 2);
 
   auto viewTree = buildStubViewTreeWithoutUsingDifferentiator(*rootNode);
   viewTree.mutate(mutations);
   EXPECT_EQ(viewTree, expected);
+}
+
+TEST_F(ShadowTreeLifecycleTest, moveOneChildWithUpdates) {
+  auto builder = simpleComponentBuilder();
+  auto props = std::make_shared<ViewProps>();
+  props->nativeId = "item";
+  auto root = builder.build(
+      Element<RootShadowNode>().tag(1).children({
+          Element<ViewShadowNode>().tag(2).props(props),
+          Element<ViewShadowNode>().tag(3).props(props),
+          Element<ViewShadowNode>().tag(4).props(props),
+          Element<ViewShadowNode>().tag(5).props(props),
+          Element<ViewShadowNode>().tag(6).props(props),
+      }));
+  auto updated = std::make_shared<ViewProps>(*props);
+  updated->opacity = 0.5f;
+
+  // Exercise both directions, including moves between an unchanged prefix
+  // and suffix. The view being moved also needs a props update.
+  const auto& original = root->getChildren();
+  for (size_t from = 0; from < original.size(); ++from) {
+    for (size_t to = 0; to < original.size(); ++to) {
+      if (from == to) {
+        continue;
+      }
+      SCOPED_TRACE(testing::Message() << from << " -> " << to);
+      auto children =
+          std::make_shared<std::vector<std::shared_ptr<const ShadowNode>>>(
+              original);
+      auto moved = original[from]->clone({.props = updated});
+      children->erase(children->begin() + from);
+      children->insert(children->begin() + to, moved);
+      auto next = std::static_pointer_cast<const RootShadowNode>(
+          root->ShadowNode::clone({.children = children}));
+
+      auto mutations = calculateShadowViewMutations(*root, *next);
+      auto tree = buildStubViewTreeWithoutUsingDifferentiator(*root);
+      tree.mutate(mutations);
+      EXPECT_EQ(tree, buildStubViewTreeWithoutUsingDifferentiator(*next));
+      const auto& mounted = tree.getRootStubView().children;
+      ASSERT_EQ(mounted.size(), children->size());
+      for (size_t i = 0; i < mounted.size(); ++i) {
+        EXPECT_EQ(mounted[i]->tag, (*children)[i]->getTag());
+      }
+      ASSERT_EQ(mutations.size(), 3);
+      EXPECT_EQ(mutations[0].type, ShadowViewMutation::Update);
+      EXPECT_EQ(mutations[0].newChildShadowView.tag, moved->getTag());
+      EXPECT_EQ(mutations[1].type, ShadowViewMutation::Remove);
+      EXPECT_EQ(mutations[2].type, ShadowViewMutation::Insert);
+      if (to > from + 1) {
+        EXPECT_EQ(
+            mutations[1].oldChildShadowView, mutations[0].newChildShadowView);
+        EXPECT_EQ(mutations[1].index, static_cast<int>(from));
+        EXPECT_EQ(mutations[2].index, static_cast<int>(to));
+      }
+    }
+  }
 }
 
 namespace {
@@ -659,7 +716,7 @@ TEST_F(ShadowTreeLifecycleTest, stage4LargeReorderMixedAndDeepSingleBranch) {
           }));
   deepAfter->layoutIfNeeded();
 
-  // Moving the first of 9,000 children to the end makes Stage 4 index all of
+  // Moving two of 9,000 children to the end makes Stage 4 index all of
   // them, in maps larger than the largest block of their allocator
   std::vector<std::shared_ptr<const ShadowNode>> longList;
   longList.reserve(9000);
@@ -674,7 +731,7 @@ TEST_F(ShadowTreeLifecycleTest, stage4LargeReorderMixedAndDeepSingleBranch) {
     longList.push_back(node);
   }
   auto rootLongList = makeRoot(longList);
-  std::rotate(longList.begin(), longList.begin() + 1, longList.end());
+  std::rotate(longList.begin(), longList.begin() + 2, longList.end());
   auto rootLongListRotated = makeRoot(longList);
 
   for (bool directFlag : {false, true}) {

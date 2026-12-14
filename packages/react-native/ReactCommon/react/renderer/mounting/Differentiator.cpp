@@ -1051,6 +1051,60 @@ void emitSubtreeMutations(
   }
 }
 
+// The greedy pass turns [A, B, C, D] -> [B, C, D, A] into moves of B,
+// C and D. If only A moved forward, align the old pairs so Stage 1 can
+// still process all prop, layout and subtree updates in the new order.
+bool tryMoveChildForward(
+    OrderedMutationInstructionContainer& mutations,
+    Tag parentTag,
+    std::vector<ShadowViewNodePair*>& oldPairs,
+    const std::vector<ShadowViewNodePair*>& newPairs,
+    size_t from) {
+  if (oldPairs.size() != newPairs.size() || oldPairs.size() - from < 3) {
+    return false;
+  }
+
+  auto matches = [](const ShadowViewNodePair* before,
+                    const ShadowViewNodePair* after) {
+    return before->shadowView.tag == after->shadowView.tag &&
+        before->isConcreteView && after->isConcreteView &&
+        before->flattened == after->flattened;
+  };
+
+  size_t to = from;
+  while (to + 1 < oldPairs.size() && matches(oldPairs[to + 1], newPairs[to])) {
+    ++to;
+  }
+  // An adjacent swap already takes one move. Keep the existing choice of
+  // which view to detach in that case.
+  if (to - from < 2 || !matches(oldPairs[from], newPairs[to])) {
+    return false;
+  }
+  // Verify the whole suffix before changing anything. In particular, leave
+  // flattening changes and mixed edits to the general algorithm.
+  for (size_t i = to + 1; i < oldPairs.size(); ++i) {
+    if (!matches(oldPairs[i], newPairs[i])) {
+      return false;
+    }
+  }
+
+  // Updates run before removals, so both instructions use the new view.
+  const auto& moved = *newPairs[to];
+  mutations.removeMutations.push_back(
+      ShadowViewMutation::RemoveMutation(
+          parentTag,
+          moved.shadowView,
+          static_cast<int>(oldPairs[from]->mountIndex)));
+  mutations.insertMutations.push_back(
+      ShadowViewMutation::InsertMutation(
+          parentTag, moved.shadowView, static_cast<int>(moved.mountIndex)));
+  std::rotate(
+      oldPairs.begin() + from,
+      oldPairs.begin() + from + 1,
+      oldPairs.begin() + to + 1);
+  return true;
+}
+
 void calculateShadowViewMutations(
     ViewNodePairScope& scope,
     ShadowViewMutation::List& mutations,
@@ -1103,21 +1157,24 @@ void calculateShadowViewMutations(
   // Stage 1: Collecting `Update` mutations
   for (index = 0; index < oldChildPairs.size() && index < newChildPairs.size();
        index++) {
-    auto& oldChildPair = *oldChildPairs[index];
     auto& newChildPair = *newChildPairs[index];
-
-    if (oldChildPair.shadowView.tag != newChildPair.shadowView.tag) {
+    if (oldChildPairs[index]->shadowView.tag != newChildPair.shadowView.tag &&
+        !tryMoveChildForward(
+            mutationContainer,
+            parentTag,
+            oldChildPairs,
+            newChildPairs,
+            index)) {
       DEBUG_LOGS({
         LOG(ERROR) << "Differ Branch 1.1: Tags Different: ["
-                   << oldChildPair.shadowView.tag << "] ["
+                   << oldChildPairs[index]->shadowView.tag << "] ["
                    << newChildPair.shadowView.tag << "]" << " with parent: ["
                    << parentTag << "]";
       });
-
-      // Totally different nodes, updating is impossible.
       break;
     }
 
+    auto& oldChildPair = *oldChildPairs[index];
     // If either view was flattened, and that has changed this frame, don't
     // try to update
     if (oldChildPair.flattened != newChildPair.flattened ||

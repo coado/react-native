@@ -154,6 +154,14 @@ void diff(
   ReactNativeFeatureFlags::dangerouslyReset();
 }
 
+void moveFirstToLast200(benchmark::State& state) {
+  TreeBuilder builder;
+  auto items = listOfViews(builder, 200);
+  auto before = builder.root(items);
+  std::rotate(items.begin(), items.begin() + 1, items.end());
+  diff(state, *before, *builder.root(items));
+}
+
 void reverse200(benchmark::State& state) {
   TreeBuilder builder;
   auto items = listOfViews(builder, 200);
@@ -269,6 +277,9 @@ void unmount341(benchmark::State& state) {
 
 } // namespace
 
+BENCHMARK(moveFirstToLast200)
+    ->ArgNames({"directSubtreeMutations", "viewCulling"})
+    ->ArgsProduct({{0, 1}, {0, 1}});
 BENCHMARK(reverse200)
     ->ArgNames({"directSubtreeMutations", "viewCulling"})
     ->ArgsProduct({{0, 1}, {0, 1}});
